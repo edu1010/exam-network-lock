@@ -25,6 +25,8 @@
     <ProjectReference Include="..\ExamShared\ExamShared.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="UdpTraceChecks" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
     <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 </Project>

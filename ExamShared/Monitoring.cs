@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ExamShared;
 
@@ -18,6 +19,13 @@ public sealed class StatusMessage
     public string StatusText { get; init; } = "";
     public int LogCount { get; init; }
     public string Timestamp { get; init; } = "";
+    public string ConfigMode { get; init; } = ""; // "default" while running on the base config, else "exam"
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string? SessionId { get; init; }
+
+    /// <summary>Sender address, filled in by <see cref="MonitorListener"/>; not on the wire.</summary>
+    [JsonIgnore]
+    public string SourceIp { get; set; } = "";
 }
 
 public sealed class LogChunkMessage
@@ -25,12 +33,15 @@ public sealed class LogChunkMessage
     public string Kind { get; init; } = "log";
     public string User { get; init; } = "";
     public string Machine { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string? SessionId { get; init; }
     public LogEntry[] Entries { get; init; } = Array.Empty<LogEntry>();
 }
 
 public static class MonitorProtocol
 {
     public const int UdpPort = 48710;
+    public const int ConfigPushPort = 48711; // TCP, see ConfigPushReceiver
     public const int MaxEntriesPerChunk = 5;
 
     private static readonly JsonSerializerOptions Options = new()
@@ -71,29 +82,54 @@ public static class MonitorProtocol
 /// <summary>Client side: send-only UDP broadcaster (no inbound socket on the student PC).</summary>
 public sealed class MonitorBroadcaster : IDisposable
 {
+    // Interfaces change during an exam (Wi-Fi off, then back with a new DHCP lease), so the
+    // directed-broadcast list is rebuilt periodically instead of once at startup.
+    private static readonly TimeSpan EndpointRefresh = TimeSpan.FromSeconds(30);
+
     private readonly UdpClient _udp;
-    private readonly IPEndPoint[] _broadcasts;
+    private readonly string[] _targets;
+    private IPEndPoint[] _broadcasts;
+    private DateTime _endpointsBuiltUtc;
 
     public MonitorBroadcaster(IEnumerable<string>? targets = null)
     {
         _udp = new UdpClient { EnableBroadcast = true };
-        _broadcasts = GetBroadcastEndpoints(targets);
+        _targets = targets?.ToArray() ?? Array.Empty<string>();
+        _broadcasts = GetBroadcastEndpoints(_targets);
+        _endpointsBuiltUtc = DateTime.UtcNow;
     }
 
     public void Send(object message)
     {
+        byte[] bytes;
         try
         {
-            var bytes = MonitorProtocol.Serialize(message);
-            foreach (var endpoint in _broadcasts)
-            {
-                _udp.Send(bytes, bytes.Length, endpoint);
-            }
+            bytes = MonitorProtocol.Serialize(message);
         }
         catch
         {
-            // No network (e.g. Wi-Fi disabled during the exam): silently skip; it will
-            // succeed once the student restores the connection.
+            return;
+        }
+
+        if (DateTime.UtcNow - _endpointsBuiltUtc > EndpointRefresh)
+        {
+            _broadcasts = GetBroadcastEndpoints(_targets);
+            _endpointsBuiltUtc = DateTime.UtcNow;
+        }
+
+        // Each destination on its own: an unreachable 255.255.255.255 (no default route) must not
+        // stop the teacher's unicast IP or the directed broadcasts from being tried.
+        foreach (var endpoint in _broadcasts)
+        {
+            try
+            {
+                _udp.Send(bytes, bytes.Length, endpoint);
+            }
+            catch
+            {
+                // No network (e.g. Wi-Fi disabled during the exam): skip; it will succeed once
+                // the student restores the connection.
+            }
         }
     }
 
@@ -240,6 +276,7 @@ public sealed class MonitorListener : IDisposable
                     var msg = MonitorProtocol.Deserialize<StatusMessage>(result.Buffer);
                     if (msg is not null)
                     {
+                        msg.SourceIp = result.RemoteEndPoint.Address.ToString();
                         StatusReceived?.Invoke(msg);
                     }
                 }

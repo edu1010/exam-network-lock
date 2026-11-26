@@ -1,11 +1,10 @@
 using System.Net;
 using System.Net.NetworkInformation;
-using System.Net.Sockets;
 
 namespace ExamLockClient;
 
 /// <summary>
-/// Polls active TCP connections and flags any whose remote endpoint resolves to a
+/// Checks active TCP and, when elevated, outgoing UDP/443 for remote endpoints that resolve to a
 /// host in the AI blocklist. Works even if the Wi-Fi driver disable failed, acting
 /// as the safety net ("doble check") the teacher asked for.
 /// </summary>
@@ -17,6 +16,8 @@ public sealed class AiConnectionMonitor : IDisposable
     private readonly object _gate = new();
     private System.Timers.Timer? _pollTimer;
     private System.Timers.Timer? _resolveTimer;
+    private Udp443Trace? _udpTrace;
+    private int _polling;
 
     /// <summary>Raised (on a background thread) with the matching endpoint and process evidence.</summary>
     public event Action<AiConnectionEvidence>? AiConnectionDetected;
@@ -44,6 +45,12 @@ public sealed class AiConnectionMonitor : IDisposable
         _resolveTimer = new System.Timers.Timer(60_000) { AutoReset = true };
         _resolveTimer.Elapsed += (_, _) => ResolveBlocklist();
         _resolveTimer.Start();
+
+        var udpTrace = new Udp443Trace(Matches);
+        if (udpTrace.TryStart())
+        {
+            _udpTrace = udpTrace;
+        }
 
         _pollTimer = new System.Timers.Timer(2_500) { AutoReset = true };
         _pollTimer.Elapsed += (_, _) => Poll();
@@ -77,6 +84,27 @@ public sealed class AiConnectionMonitor : IDisposable
     }
 
     private void Poll()
+    {
+        if (Interlocked.Exchange(ref _polling, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            PollTcp();
+            foreach (var peer in _udpTrace?.Drain() ?? [])
+            {
+                AiConnectionDetected?.Invoke(BuildEvidence(peer.Address, peer.Port, peer.ProcessId, isUdp: true));
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _polling, 0);
+        }
+    }
+
+    private void PollTcp()
     {
         try
         {
@@ -152,19 +180,20 @@ public sealed class AiConnectionMonitor : IDisposable
         }
     }
 
-    private AiConnectionEvidence BuildEvidence(IPAddress remote, int remotePort, int? processId)
+    private AiConnectionEvidence BuildEvidence(IPAddress remote, int remotePort, int? processId, bool isUdp = false)
     {
         var process = processId is int pid ? AiProcessClassifier.TryGetProcess(pid) : null;
         return new AiConnectionEvidence
         {
-            Destination = DescribeMatch(remote),
+            Destination = isUdp ? remote.ToString() : DescribeMatch(remote),
             RemoteAddress = remote,
             RemotePort = remotePort,
             ProcessId = processId,
             ProcessName = process?.ProcessName,
             ProcessPath = process?.ProcessPath,
             CommandLine = process?.CommandLine,
-            IsStudentFacingProcess = AiProcessClassifier.IsStudentFacing(process)
+            IsStudentFacingProcess = AiProcessClassifier.IsStudentFacing(process),
+            IsUdp = isUdp
         };
     }
 
@@ -172,5 +201,6 @@ public sealed class AiConnectionMonitor : IDisposable
     {
         _pollTimer?.Dispose();
         _resolveTimer?.Dispose();
+        _udpTrace?.Dispose();
     }
 }

@@ -1,52 +1,73 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO.Pipes;
 using System.Security.Principal;
 
 namespace ExamLockClient;
 
 internal static class Program
 {
+    private const string ResumePipeOption = "--resume-pipe";
+    private const string ResumeSidOption = "--resume-sid";
+    private const string WaitPidOption = "--wait-for-pid";
+    private static NamedPipeClientStream? _outgoingRelaunch;
+
     internal static string? StartupConfigPath { get; private set; }
+    internal static ExamClientProfile Profile { get; private set; } = null!;
 
     [STAThread]
     private static void Main()
     {
         ApplicationConfiguration.Initialize();
-        StartupConfigPath = ParseStartupConfigPath(Environment.GetCommandLineArgs());
-
-        if (!EnsureAdministrator())
+        var args = Environment.GetCommandLineArgs();
+        StartupConfigPath = ParseStartupConfigPath(args);
+        if (args.Contains(ResumePipeOption, StringComparer.Ordinal))
         {
-            return;
+            try
+            {
+                Profile = ReceiveRelaunchProfile(args);
+            }
+            catch
+            {
+                ShowRelaunchFailure(null);
+                return;
+            }
+        }
+        else
+        {
+            Profile = ExamClientProfile.Current();
         }
 
-        Application.Run(new MainForm());
+        try
+        {
+            Application.Run(new MainForm());
+        }
+        finally
+        {
+            _outgoingRelaunch?.Dispose();
+            Profile.Dispose();
+        }
     }
 
-    private static bool EnsureAdministrator()
+    private static ExamClientProfile ReceiveRelaunchProfile(string[] args)
     {
-        if (IsAdministrator())
+        if (!IsAdministrator() || !Guid.TryParseExact(ReadOption(args, ResumePipeOption), "N", out var name) ||
+            !uint.TryParse(ReadOption(args, WaitPidOption), out var previousPid) || previousPid == Environment.ProcessId ||
+            ReadOption(args, ResumeSidOption) is not { } rawSid)
         {
-            return true;
+            throw new InvalidOperationException("Invalid Windows profile handoff.");
         }
 
-        var result = MessageBox.Show(
-            Lang.T("adminPrompt"),
-            Lang.T("adminTitle"),
-            MessageBoxButtons.OKCancel,
-            MessageBoxIcon.Warning);
-
-        if (result != DialogResult.OK)
-        {
-            return true;
-        }
-
-        return TryRelaunchAsAdministrator() ? false : true;
+        return ProfileHandoff.Receive(name, new SecurityIdentifier(rawSid), previousPid);
     }
 
     internal static bool TryRelaunchAsAdministrator(IWin32Window? owner = null, string? configPath = null)
     {
         try
         {
+            var name = Guid.NewGuid();
+            using var identity = WindowsIdentity.GetCurrent();
             var psi = new ProcessStartInfo
             {
                 FileName = Application.ExecutablePath,
@@ -55,18 +76,26 @@ internal static class Program
                 Verb = "runas"
             };
 
-            foreach (var arg in Environment.GetCommandLineArgs().Skip(1))
-            {
-                psi.ArgumentList.Add(arg);
-            }
-
+            configPath ??= StartupConfigPath;
             if (!string.IsNullOrWhiteSpace(configPath))
             {
                 psi.ArgumentList.Add("--config");
                 psi.ArgumentList.Add(configPath);
             }
 
-            Process.Start(psi);
+            psi.ArgumentList.Add(ResumePipeOption);
+            psi.ArgumentList.Add(name.ToString("N"));
+            psi.ArgumentList.Add(ResumeSidOption);
+            psi.ArgumentList.Add(identity.User!.Value);
+            psi.ArgumentList.Add(WaitPidOption);
+            psi.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+            using var process = Process.Start(psi);
+            if (process is null)
+            {
+                return false;
+            }
+
+            _outgoingRelaunch = ProfileHandoff.Connect(name, process.Id);
             return true;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -75,15 +104,19 @@ internal static class Program
         }
         catch
         {
-            MessageBox.Show(
-                owner,
-                Lang.T("adminRelaunchFail"),
-                Lang.T("adminTitle"),
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
+            ShowRelaunchFailure(owner);
             return false;
         }
     }
+
+    private static string? ReadOption(string[] args, string option)
+    {
+        var index = Array.LastIndexOf(args, option);
+        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+    }
+
+    private static void ShowRelaunchFailure(IWin32Window? owner) => MessageBox.Show(owner, Lang.T("adminRelaunchFail"),
+        Lang.T("adminTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
     internal static bool IsAdministrator()
     {

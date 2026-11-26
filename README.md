@@ -115,7 +115,7 @@ positives.
 ![Teacher monitor](docs/img/monitor.png)
 
 A live dashboard on the teacher's PC. Each client **broadcasts** its shield state and
-tamper-evident log over the LAN (UDP, send-only); the monitor listens and shows one row per
+tamper-evident log over the LAN (UDP); the monitor listens and shows one row per
 student, identified by **user@machine**: state (green/amber/red), last event, number of log
 entries and **integrity** (verified with the `LogSecret` from `exam.config`, so tampering shows
 here too). No IP setup — students are discovered automatically.
@@ -126,6 +126,21 @@ UDP allowed (Windows Firewall) and works on a single LAN/subnet — networks wit
 isolation may block it. If broadcast discovery is unreliable, enter the teacher PC's monitor IP
 in the config generator (for example `192.168.1.70`); the client will send direct UDP status
 packets to that address in addition to LAN broadcasts.
+
+Mark **Default config** in the generator and install the signed file with **Set default config…**.
+It loads at startup when there is no explicit or local exam file. Use password B of the loaded
+config before replacing it. To change the saved default, use its password B, or use the loaded
+config's password B before a default exists.
+
+Use **Send default config** or **Send exam config** in the monitor while clients are online.
+The client authenticates the push with password B of its saved default or loaded config.
+Remote pushes require the updated Windows monitor and client and configs made with the updated
+generator. Older configs can still be opened locally.
+An exam in progress can receive a default for the next launch. Allow inbound UDP 48710 at the
+monitor and TCP 48711 at the clients. The AI shield checks new visits recorded by Chromium and
+Firefox, including HTTP/3 visits. When the client already runs as administrator, it also checks
+outbound UDP/443 endpoints against the AI list. Run `publish.cmd` for standalone Windows
+executables and one ZIP per application in `dist`.
 
 ### Build
 
@@ -167,8 +182,8 @@ The client uses `netsh` with the adapter `Wi-Fi` by default. If yours is named d
 
 ### Permissions
 
-The client requires administrator rights (manifest `requireAdministrator`) to disable the
-network adapter and the Bluetooth radio.
+The client starts with the student's permissions. Use **Reopen as admin** if Windows requires
+administrator rights to disable the network adapter or Bluetooth radio.
 
 ### Notes
 
@@ -285,7 +300,7 @@ falsos positius.
 ![Panell del professor](docs/img/monitor.png)
 
 Un panell en viu a l'ordinador del professor. Cada client **difon** el seu estat d'escut i el
-registre (a prova de manipulació) per la LAN (UDP, només enviament); el monitor escolta i mostra
+registre (a prova de manipulació) per la LAN (UDP); el monitor escolta i mostra
 una fila per alumne, identificat amb **usuari@equip**: estat (verd/ambre/vermell), últim
 esdeveniment, nombre d'entrades del registre i **integritat** (verificada amb el `LogSecret` de
 l'`exam.config`, així que la manipulació també es veu aquí). Sense configurar IPs: els alumnes
@@ -297,6 +312,22 @@ permís d'entrada UDP (tallafocs de Windows) i funciona en una sola LAN/subxarxa
 aïllament de clients el poden bloquejar. Si el descobriment per broadcast no és fiable, introdueix
 la IP del monitor del professor al generador de configuració (per exemple `192.168.1.70`); el
 client enviarà paquets UDP directes a aquesta adreça, a més dels broadcasts de la LAN.
+
+Marca **Config per defecte** al generador i instal·la el fitxer signat amb **Config per defecte…**.
+Es carrega a l'inici quan no hi ha una configuració d'examen explícita o local. Per substituir
+la configuració carregada, escriu-ne la contrasenya B. Per substituir la configuració per
+defecte desada, fes servir la seva contrasenya B o la de la configuració carregada si encara
+no n'hi ha cap de desada.
+
+El monitor pot enviar configuracions per defecte o d'examen als equips connectats. Cal la
+contrasenya B de la configuració per defecte de l'alumne o, abans d'instal·lar-ne una, de la
+carregada. L'enviament requereix el monitor i el client de Windows actualitzats, i fitxers fets
+amb el generador nou. Les configuracions antigues encara es poden obrir localment.
+Un examen en curs pot rebre una configuració per defecte per a l'inici següent.
+Permet l'entrada UDP 48710 al monitor i TCP 48711 als clients. L'escut d'IA també comprova
+les noves visites registrades per Chromium i Firefox, incloent-hi HTTP/3. Quan el client ja
+s'executa com a administrador, també compara les destinacions UDP/443 amb la llista d'IA.
+Executa `publish.cmd` per obtenir executables autònoms de Windows i un ZIP per aplicació a `dist`.
 
 ### Compilació
 
@@ -338,8 +369,8 @@ El client usa `netsh` amb l'adaptador `Wi-Fi` per defecte. Si el teu es diu dife
 
 ### Permisos
 
-El client requereix permisos d'administrador (manifest `requireAdministrator`) per desactivar
-l'adaptador de xarxa i la ràdio Bluetooth.
+El client s'inicia amb els permisos de l'alumne. Fes servir **Reobrir com a admin** si Windows
+requereix permisos d'administrador per desactivar l'adaptador de xarxa o el Bluetooth.
 
 ### Notes
 
@@ -456,7 +487,7 @@ falsos positivos.
 ![Panel del profesor](docs/img/monitor.png)
 
 Un panel en vivo en el ordenador del profesor. Cada cliente **difunde** su estado de escudo y el
-registro (a prueba de manipulación) por la LAN (UDP, solo envío); el monitor escucha y muestra
+registro (a prueba de manipulación) por la LAN (UDP); el monitor escucha y muestra
 una fila por alumno, identificado con **usuario@equipo**: estado (verde/ámbar/rojo), último
 evento, número de entradas del registro e **integridad** (verificada con el `LogSecret` del
 `exam.config`, así que la manipulación también se ve aquí). Sin configurar IPs: los alumnos se
@@ -469,6 +500,22 @@ aislamiento de clientes pueden bloquearlo. Si el descubrimiento por broadcast no
 introduce la IP del monitor del profesor en el generador de configuración (por ejemplo
 `192.168.1.70`); el cliente enviará paquetes UDP directos a esa dirección además de los broadcasts
 de la LAN.
+
+Marca **Config por defecto** en el generador e instala el archivo firmado con **Config por
+defecto…**. Se carga al arrancar si no hay un archivo de examen explícito o local. Para sustituir
+una configuración cargada, introduce su contraseña B. Para cambiar la configuración por defecto
+guardada, usa su contraseña B o la de la configuración cargada si todavía no hay una guardada.
+
+Con los clientes en línea, pulsa **Enviar config por defecto** o **Enviar config de examen**.
+Usa la contraseña B de la configuración por defecto del alumno o de la que tenga cargada antes
+de instalar la primera por defecto. El envío requiere monitor y cliente de Windows actualizados
+y archivos creados con el generador nuevo. Las configuraciones antiguas se pueden abrir
+localmente. Un examen en curso puede recibir una configuración por defecto para el próximo
+arranque. Permite la entrada UDP 48710 en el monitor y TCP 48711 en
+los clientes. El escudo de IA también comprueba las visitas nuevas que registran Chromium y
+Firefox, incluidas las realizadas por HTTP/3. Cuando el cliente ya se ejecuta como
+administrador, también coteja los destinos UDP/443 con la lista de IA. Ejecuta `publish.cmd`
+para generar ejecutables autónomos de Windows y un ZIP por aplicación en `dist`.
 
 ### Build
 
@@ -510,8 +557,8 @@ El cliente usa `netsh` con el adaptador `Wi-Fi` por defecto. Si el tuyo se llama
 
 ### Permisos
 
-El cliente requiere permisos de administrador (manifiesto `requireAdministrator`) para
-desactivar el adaptador de red y la radio Bluetooth.
+El cliente arranca con los permisos del alumno. Usa **Reabrir como admin** si Windows
+requiere permisos de administrador para desactivar el adaptador de red o Bluetooth.
 
 ### Notas
 

@@ -21,6 +21,7 @@ public sealed class MainForm : Form
     private readonly TextBox _adminPasswordBox;
     private readonly TextBox _adminConfirmBox;
 
+    private readonly CheckBox _defaultConfigCheck;
     private readonly CheckBox _disableWifiCheck;
     private readonly CheckBox _disableBluetoothCheck;
     private readonly CheckBox _aiShieldCheck;
@@ -84,6 +85,13 @@ public sealed class MainForm : Form
         };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         scroll.Controls.Add(content);
+
+        var kindSection = Section("secKind");
+        var kindStack = VerticalStack();
+        _defaultConfigCheck = AddCheck(kindStack, "chkDefault", false);
+        kindStack.Controls.Add(HintLabel("defaultHint", new Padding(0, 4, 0, 0)));
+        kindSection.Controls.Add(kindStack);
+        content.Controls.Add(kindSection);
 
         // --- Passwords ---
         var pwdSection = Section("secPasswords");
@@ -606,11 +614,18 @@ public sealed class MainForm : Form
             return;
         }
 
-        var saveDialog = new SaveFileDialog
+        var isDefault = _defaultConfigCheck.Checked;
+        if (isDefault && !_monitorCheck.Checked)
         {
-            Title = Lang.T("dlgSave"),
+            Warn(Lang.T("valDefaultMonitor"));
+            return;
+        }
+
+        using var saveDialog = new SaveFileDialog
+        {
+            Title = Lang.T(isDefault ? "dlgSaveDefault" : "dlgSave"),
             Filter = "Config Files (*.config)|*.config|All Files (*.*)|*.*",
-            FileName = "exam.config"
+            FileName = isDefault ? "default.config" : "exam.config"
         };
 
         if (saveDialog.ShowDialog(this) != DialogResult.OK)
@@ -638,11 +653,13 @@ public sealed class MainForm : Form
             var payload = new ConfigPayload
             {
                 Version = 2,
+                IsDefaultConfig = isDefault ? true : null,
                 SaltBase64 = Convert.ToBase64String(salt),
                 Iterations = iterations,
                 PasswordHashBase64 = hashBase64,
                 AdminSaltBase64 = Convert.ToBase64String(adminSalt),
                 AdminPasswordHashBase64 = adminHashBase64,
+                PushIdentity = ConfigPushIdentity.Create(adminPassword),
                 LogSecretBase64 = Convert.ToBase64String(logSecret),
                 DisableWifi = _disableWifiCheck.Checked,
                 DisableBluetooth = _disableBluetoothCheck.Checked,

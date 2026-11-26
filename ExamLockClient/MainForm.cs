@@ -1,9 +1,8 @@
-using System.Text;
 using ExamShared;
 
 namespace ExamLockClient;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly ShieldControl _shield;
     private readonly Label _statusLabel;
@@ -20,11 +19,12 @@ public sealed class MainForm : Form
     private readonly Button _restoreButton;
     private readonly Button _adminButton;
     private readonly Button _loadConfigButton;
+    private readonly Button _defaultConfigButton;
     private readonly Button _adminRelaunchButton;
     private readonly List<Button> _flagButtons = new();
     private readonly ToolTip _help = new() { AutoPopDelay = 15000, InitialDelay = 400, ReshowDelay = 100, ShowAlways = true };
 
-    private ConfigPayload? _config;
+    private volatile ConfigPayload? _config;
     private SecureLogService? _log;
     private SessionStateService? _session;
     private readonly NetworkAdapterService _network = new();
@@ -33,6 +33,7 @@ public sealed class MainForm : Form
 
     private AiConnectionMonitor? _aiMonitor;
     private DnsCacheMonitor? _dnsMonitor;
+    private BrowserHistoryMonitor? _historyMonitor;
     private ThreatProcessMonitor? _threatMonitor;
     private ProcessMonitor? _processMonitor;
     private FileActivityMonitor? _fileMonitor;
@@ -135,10 +136,10 @@ public sealed class MainForm : Form
         var controlsCard = Theme.Card();
         controlsCard.Dock = DockStyle.Fill;
         controlsCard.AutoSize = true;
-        var controls = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 5, BackColor = Theme.Surface };
+        var controls = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 6, BackColor = Theme.Surface };
         controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         controls.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        for (var row = 0; row < 5; row++) controls.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (var row = 0; row < controls.RowCount; row++) controls.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         _pwdALabel = MutedLabel("");
         controls.Controls.Add(_pwdALabel, 0, 0);
@@ -148,7 +149,7 @@ public sealed class MainForm : Form
         controls.Controls.Add(_restorePasswordBox, 0, 1);
         _restoreButton = new Button { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
         Theme.StyleSecondary(_restoreButton);
-        _restoreButton.Click += (_, _) => AttemptRestoreWifi();
+        _restoreButton.Click += async (_, _) => await RunConfigAction(AttemptRestoreWifi);
         controls.Controls.Add(_restoreButton, 1, 1);
 
         _pwdBLabel = MutedLabel("");
@@ -159,13 +160,18 @@ public sealed class MainForm : Form
         controls.Controls.Add(_adminPasswordBox, 0, 3);
         _adminButton = new Button { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
         Theme.StylePrimary(_adminButton);
-        _adminButton.Click += (_, _) => AttemptAdminClose();
+        _adminButton.Click += async (_, _) => await RunConfigAction(AttemptAdminClose);
         controls.Controls.Add(_adminButton, 1, 3);
 
         _loadConfigButton = new Button { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
         Theme.StyleSecondary(_loadConfigButton);
-        _loadConfigButton.Click += (_, _) => LoadConfig(true);
+        _loadConfigButton.Click += async (_, _) => await RunConfigAction(() => LoadConfig(true));
         controls.Controls.Add(_loadConfigButton, 1, 4);
+
+        _defaultConfigButton = new Button { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
+        Theme.StyleSecondary(_defaultConfigButton);
+        _defaultConfigButton.Click += async (_, _) => await RunConfigAction(SetDefaultConfig);
+        controls.Controls.Add(_defaultConfigButton, 1, 5);
 
         _adminRelaunchButton = new Button { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 8, 2) };
         Theme.StyleSecondary(_adminRelaunchButton);
@@ -180,7 +186,11 @@ public sealed class MainForm : Form
 
         Controls.Add(layout);
 
-        Load += (_, _) => LoadConfig(false);
+        Shown += async (_, _) =>
+        {
+            StartPushReceiver();
+            await RunConfigAction(() => LoadConfig(false));
+        };
         FormClosing += OnFormClosing;
 
         ApplyLanguage();
@@ -232,13 +242,11 @@ public sealed class MainForm : Form
         _restoreButton.Text = Lang.T("restoreBtn");
         _adminButton.Text = Lang.T("closeBtn");
         _loadConfigButton.Text = Lang.T("loadBtn");
+        _defaultConfigButton.Text = Lang.T("defaultBtn");
         _adminRelaunchButton.Text = Lang.T("reopenAdminBtn");
         UpdateAdminRelaunchButton();
 
-        if (_config is null)
-        {
-            _configPathLabel.Text = Lang.T("notLoaded");
-        }
+        UpdateConfigLabel();
 
         foreach (var btn in _flagButtons)
         {
@@ -252,7 +260,7 @@ public sealed class MainForm : Form
         {
             (_pwdALabel, "pwdA"), (_restorePasswordBox, "pwdA"), (_restoreButton, "pwdA"),
             (_pwdBLabel, "pwdB"), (_adminPasswordBox, "pwdB"), (_adminButton, "pwdB"),
-            (_loadConfigButton, "loadBtn"), (_adminRelaunchButton, "reopenAdminBtn"),
+            (_loadConfigButton, "loadBtn"), (_defaultConfigButton, "defaultBtn"), (_adminRelaunchButton, "reopenAdminBtn"),
             (_incidentList, "incidents"), (_radioStateLabel, "radios"), (_shield, "shield")
         }) _help.SetToolTip(control, UiHelp.Get(key, (int)Lang.Current));
 
@@ -282,107 +290,9 @@ public sealed class MainForm : Form
         AutoEllipsis = true
     };
 
-    // ----- Config loading -----
-
-    private void LoadConfig(bool forceDialog)
-    {
-        if (_config is not null)
-        {
-            return;
-        }
-
-        var candidate = Program.StartupConfigPath;
-        if (!forceDialog && !string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
-        {
-            TryLoadConfig(candidate);
-            return;
-        }
-
-        candidate = FindDefaultConfig();
-        if (!forceDialog && candidate is not null)
-        {
-            TryLoadConfig(candidate);
-            return;
-        }
-
-        using var openDialog = new OpenFileDialog
-        {
-            Title = Lang.T("dlgSelectConfig"),
-            Filter = "Config Files (*.config)|*.config|All Files (*.*)|*.*"
-        };
-
-        if (openDialog.ShowDialog(this) != DialogResult.OK)
-        {
-            SetStatus(Lang.T("needConfig"));
-            return;
-        }
-
-        TryLoadConfig(openDialog.FileName);
-    }
-
-    private static string? FindDefaultConfig()
-    {
-        var cwd = Path.Combine(Environment.CurrentDirectory, "exam.config");
-        if (File.Exists(cwd))
-        {
-            return cwd;
-        }
-
-        var appDir = Path.Combine(AppContext.BaseDirectory, "exam.config");
-        return File.Exists(appDir) ? appDir : null;
-    }
-
-    private void TryLoadConfig(string path)
-    {
-        try
-        {
-            var json = File.ReadAllText(path, Encoding.UTF8);
-            var envelope = ConfigSerializer.DeserializeEnvelope(json);
-            var payloadJson = ConfigSerializer.SerializePayload(envelope.Payload);
-
-            if (!ConfigIntegrityService.VerifyHmac(payloadJson, envelope.HmacBase64))
-            {
-                SetStatus(Lang.T("integrityFail"));
-                return;
-            }
-
-            _config = envelope.Payload;
-            _configPath = path;
-            _configPathLabel.Text = path;
-
-            InitializeServices(path, _config.LogSecretBase64);
-            _log?.Append(LogEvents.AppStarted);
-            _log?.Append(LogEvents.ConfigValid);
-
-            StartLockdown();
-        }
-        catch (Exception ex)
-        {
-            SetStatus(string.Format(Lang.T("loadFail"), ex.Message));
-        }
-    }
-
-    private void InitializeServices(string configPath, string logSecretBase64)
-    {
-        var dir = Path.GetDirectoryName(configPath) ?? AppContext.BaseDirectory;
-        var logPath = Path.Combine(dir, "examlog.jsonl");
-        var sessionPath = Path.Combine(dir, "session.lock");
-
-        _log = new SecureLogService(logPath, logSecretBase64);
-        _session = new SessionStateService(sessionPath);
-        _reporter = new MonitorReporter(logPath, _config?.MonitorTargets);
-
-        if (_session.HasUncleanPreviousSession())
-        {
-            _log.Append(LogEvents.UncleanPreviousSession);
-        }
-
-        _session.MarkSessionStart();
-    }
-
     // ----- Lockdown orchestration -----
 
-    private async void StartLockdown()
+    private async Task StartLockdown()
     {
         if (_config is null)
         {
@@ -402,13 +312,13 @@ public sealed class MainForm : Form
         {
             if (_network.DisableWifi(out var error))
             {
-                _log?.Append(LogEvents.WifiDisabled);
+                AppendLog(LogEvents.WifiDisabled);
                 radioStates.Add(Lang.T("wifiOff"));
                 _wifiDisableFailed = false;
             }
             else
             {
-                _log?.Append(LogEvents.WifiDisableFailed, error);
+                AppendLog(LogEvents.WifiDisableFailed, error);
                 radioStates.Add(Lang.T("wifiOffFail"));
                 _wifiDisableFailed = true;
             }
@@ -423,12 +333,13 @@ public sealed class MainForm : Form
             var (ok, error) = await _radio.SetBluetoothAsync(false);
             if (ok)
             {
-                _log?.Append(LogEvents.BluetoothDisabled);
+                _bluetoothDisabled = true;
+                AppendLog(LogEvents.BluetoothDisabled);
                 radioStates.Add(Lang.T("btOff"));
             }
             else
             {
-                _log?.Append(LogEvents.BluetoothFailed, error);
+                AppendLog(LogEvents.BluetoothFailed, error);
                 radioStates.Add(Lang.T("btFail"));
             }
         }
@@ -436,11 +347,6 @@ public sealed class MainForm : Form
         _radioStateLabel.Text = string.Join("    ", radioStates);
 
         StartMonitors();
-
-        if (_config.MonitorBroadcast)
-        {
-            _reporter?.Start();
-        }
 
         AddIncident(Lang.T("lockStarted"));
         if (NeedsAdminButIsNotElevated())
@@ -451,8 +357,10 @@ public sealed class MainForm : Form
         else
         {
             UpdateShield();
-            SetStatus(Lang.T("statusActive"));
+            SetStatus(Lang.T(_config.IsDefaultConfig == true ? "statusDefaultActive" : "statusActive"));
         }
+
+        RefreshReporter();
     }
 
     private void StartMonitors()
@@ -462,33 +370,47 @@ public sealed class MainForm : Form
             return;
         }
 
+        var generation = _monitorGeneration;
+        void Report(Action incident) => RunOnUi(() =>
+        {
+            if (generation == _monitorGeneration)
+            {
+                incident();
+            }
+        });
+
         if (_config.AiShieldEnabled)
         {
             var blocklist = _config.AiBlocklist.Length > 0
                 ? _config.AiBlocklist
                 : ConfigDefaults.DefaultAiBlocklist;
             _aiMonitor = new AiConnectionMonitor(blocklist);
-            _aiMonitor.AiConnectionDetected += evidence => RunOnUi(() => OnAiDetected(evidence));
+            _aiMonitor.AiConnectionDetected += evidence => Report(() => OnAiDetected(evidence));
             _aiMonitor.Start();
 
             _dnsMonitor = new DnsCacheMonitor(blocklist);
-            _dnsMonitor.AiHostnameResolved += host => RunOnUi(() => OnAiDns(host));
+            _dnsMonitor.AiHostnameResolved += host => Report(() => OnAiDns(host));
             _dnsMonitor.Start();
+
+            _historyMonitor = new BrowserHistoryMonitor(blocklist, Program.Profile);
+            _historyMonitor.AiUrlVisited += (host, url) => Report(() =>
+                RaiseAiAlarm("URL:" + host, LogEvents.AiUrlVisited, url, "incAiUrl", "statusAiUrl"));
+            _historyMonitor.Start();
         }
 
         if (_config.AiShieldEnabled || _config.DetectVirtualMachines)
         {
             _threatMonitor = new ThreatProcessMonitor(_config.AiShieldEnabled, _config.DetectVirtualMachines);
-            _threatMonitor.AiToolDetected += name => RunOnUi(() => OnAiTool(name));
-            _threatMonitor.VmDetected += name => RunOnUi(() => OnVmDetected(name));
+            _threatMonitor.AiToolDetected += name => Report(() => OnAiTool(name));
+            _threatMonitor.VmDetected += name => Report(() => OnVmDetected(name));
             _threatMonitor.Start();
         }
 
         if (_config.AllowedProcesses.Length > 0 || _config.BlockedProcesses is { Length: > 0 })
         {
             _processMonitor = new ProcessMonitor(_config.AllowedProcesses, _config.BlockedProcesses);
-            _processMonitor.UnknownProcessStarted += exe => RunOnUi(() => OnUnknownProcess(exe));
-            _processMonitor.BlockedProcessDetected += exe => RunOnUi(() => OnBlockedProcess(exe));
+            _processMonitor.UnknownProcessStarted += exe => Report(() => OnUnknownProcess(exe));
+            _processMonitor.BlockedProcessDetected += exe => Report(() => OnBlockedProcess(exe));
             _processMonitor.Start();
         }
 
@@ -499,9 +421,9 @@ public sealed class MainForm : Form
             var restrict = _config.RestrictToWorkFolder && workFolder.Length > 0;
             _fileMonitor = new FileActivityMonitor(
                 _config.AllowedFileExtensions, workFolder, restrict, _config.AllowedProcesses, _config.BlockedFileExtensions);
-            _fileMonitor.ForbiddenFileDetected += f => RunOnUi(() => OnForbiddenFile(f));
-            _fileMonitor.OutsideFolderDetected += f => RunOnUi(() => OnOutsideFolder(f));
-            _fileMonitor.UnknownFileDetected += f => RunOnUi(() => OnUnknownFile(f));
+            _fileMonitor.ForbiddenFileDetected += f => Report(() => OnForbiddenFile(f));
+            _fileMonitor.OutsideFolderDetected += f => Report(() => OnOutsideFolder(f));
+            _fileMonitor.UnknownFileDetected += f => Report(() => OnUnknownFile(f));
             _fileMonitor.Start();
         }
     }
@@ -537,7 +459,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _log?.Append(logEvent, data);
+        AppendLog(logEvent, data);
         AddIncident(string.Format(Lang.T(incidentKey), data));
         if (_config?.RaiseVolumeOnAi == true)
         {
@@ -556,7 +478,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _log?.Append(logEvent, data);
+        AppendLog(logEvent, data);
         AddIncident(string.Format(Lang.T(incidentKey), data));
         SetYellow(Lang.T(statusKey));
     }
@@ -568,7 +490,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _log?.Append(LogEvents.VmDetected, name);
+        AppendLog(LogEvents.VmDetected, name);
         AddIncident(string.Format(Lang.T("incVm"), name));
         if (_config?.BeepOnViolation == true)
         {
@@ -586,7 +508,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _log?.Append(LogEvents.ForbiddenFile, file);
+        AppendLog(LogEvents.ForbiddenFile, file);
         AddIncident(string.Format(Lang.T("incForbidden"), file));
         if (_config?.BeepOnViolation == true)
         {
@@ -603,7 +525,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _log?.Append(LogEvents.OutsideFolder, file);
+        AppendLog(LogEvents.OutsideFolder, file);
         AddIncident(string.Format(Lang.T("incOutside"), file));
         if (_config?.BeepOnViolation == true)
         {
@@ -616,7 +538,7 @@ public sealed class MainForm : Form
     private void OnBlockedProcess(string exe)
     {
         if (!_reported.Add("BLOCKEDPROC:" + exe)) return;
-        _log?.Append(LogEvents.BlockedProcess, exe);
+        AppendLog(LogEvents.BlockedProcess, exe);
         AddIncident(string.Format(Lang.T("incBlockedProc"), exe));
         SetRed(string.Format(Lang.T("statusBlockedProc"), exe));
     }
@@ -628,7 +550,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _log?.Append(LogEvents.UnknownProcess, exe);
+        AppendLog(LogEvents.UnknownProcess, exe);
         AddIncident(string.Format(Lang.T("incUnknownProc"), exe));
         SetYellow(string.Format(Lang.T("statusUnknownProc"), exe));
     }
@@ -640,7 +562,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _log?.Append(LogEvents.UnknownFile, file);
+        AppendLog(LogEvents.UnknownFile, file);
         AddIncident(string.Format(Lang.T("incUnknownFile"), file));
         SetYellow(string.Format(Lang.T("statusUnknownFile"), file));
     }
@@ -687,7 +609,7 @@ public sealed class MainForm : Form
         // Log shield transitions only (avoid spamming the log on every refresh).
         if (!_shieldInitialized || state != _lastShield)
         {
-            _log?.Append(state switch
+            AppendLog(state switch
             {
                 ShieldControl.ShieldStatus.Red => LogEvents.ShieldRed,
                 ShieldControl.ShieldStatus.Yellow => LogEvents.ShieldYellow,
@@ -700,7 +622,7 @@ public sealed class MainForm : Form
 
     // ----- Passwords -----
 
-    private void AttemptRestoreWifi()
+    private async Task AttemptRestoreWifi()
     {
         if (_config is null)
         {
@@ -712,14 +634,14 @@ public sealed class MainForm : Form
         _restorePasswordBox.Clear();
         if (!PasswordHasher.VerifyPassword(password, _config.SaltBase64, _config.Iterations, _config.PasswordHashBase64))
         {
-            _log?.Append(LogEvents.UnlockFailed);
+            AppendLog(LogEvents.UnlockFailed);
             SetStatus(Lang.T("wrongA"));
             return;
         }
 
-        _log?.Append(LogEvents.UnlockSuccess);
-        ReenableRadios();
+        AppendLog(LogEvents.UnlockSuccess);
         EnterSubmissionMode();
+        await ReenableRadios();
         SetStatus(Lang.T("wifiRestored"));
     }
 
@@ -749,7 +671,7 @@ public sealed class MainForm : Form
         AddIncident(Lang.T("submissionMode"));
     }
 
-    private async void ReenableRadios()
+    private async Task ReenableRadios()
     {
         if (_config is null)
         {
@@ -761,34 +683,35 @@ public sealed class MainForm : Form
         {
             if (_network.EnableWifi(out var error))
             {
-                _log?.Append(LogEvents.WifiEnabled);
+                AppendLog(LogEvents.WifiEnabled);
                 states.Add(Lang.T("wifiOn"));
             }
             else
             {
-                _log?.Append(LogEvents.WifiEnableFailed, error);
+                AppendLog(LogEvents.WifiEnableFailed, error);
                 states.Add(Lang.T("wifiOnFail"));
             }
         }
 
-        if (_config.DisableBluetooth)
+        if (_bluetoothDisabled)
         {
             var (ok, _) = await _radio.SetBluetoothAsync(true);
             if (ok)
             {
-                _log?.Append(LogEvents.BluetoothEnabled);
+                _bluetoothDisabled = false;
+                AppendLog(LogEvents.BluetoothEnabled);
                 states.Add(Lang.T("btOn"));
             }
         }
 
-        _log?.Append(LogEvents.WifiRestored);
+        AppendLog(LogEvents.WifiRestored);
         if (states.Count > 0)
         {
             _radioStateLabel.Text = string.Join("    ", states);
         }
     }
 
-    private async void AttemptAdminClose()
+    private async Task AttemptAdminClose()
     {
         if (_config is null)
         {
@@ -800,7 +723,7 @@ public sealed class MainForm : Form
         _adminPasswordBox.Clear();
         if (!PasswordHasher.VerifyPassword(password, _config.AdminSaltBase64, _config.Iterations, _config.AdminPasswordHashBase64))
         {
-            _log?.Append(LogEvents.AdminAuthFailed);
+            AppendLog(LogEvents.AdminAuthFailed);
             SetStatus(Lang.T("wrongB"));
             return;
         }
@@ -809,20 +732,27 @@ public sealed class MainForm : Form
         _audio.StopAlarm();
         if (_redActive)
         {
-            _log?.Append(LogEvents.AiCleared);
+            AppendLog(LogEvents.AiCleared);
         }
 
         StopMonitors();
-        ReenableRadios();
-        _log?.Append(LogEvents.AdminClose);
+        if (!_submissionMode)
+        {
+            await ReenableRadios();
+        }
+        AppendLog(LogEvents.AdminClose);
 
         _adminAuthenticated = true;
-        await Task.Yield();
         Close();
     }
 
     private void AttemptAdminRelaunch()
     {
+        if (_transitioning)
+        {
+            return;
+        }
+
         if (Program.IsAdministrator())
         {
             UpdateAdminRelaunchButton();
@@ -844,13 +774,16 @@ public sealed class MainForm : Form
 
     private void StopMonitors()
     {
+        _monitorGeneration++;
         _aiMonitor?.Dispose();
         _dnsMonitor?.Dispose();
+        _historyMonitor?.Dispose();
         _threatMonitor?.Dispose();
         _processMonitor?.Dispose();
         _fileMonitor?.Dispose();
         _aiMonitor = null;
         _dnsMonitor = null;
+        _historyMonitor = null;
         _threatMonitor = null;
         _processMonitor = null;
         _fileMonitor = null;
@@ -869,12 +802,13 @@ public sealed class MainForm : Form
         {
             _audio.StopAlarm();
             StopMonitors();
-            _log?.Append(LogEvents.NormalExit);
-            _session?.MarkSessionCleanEnd();
+            AppendLog(LogEvents.NormalExit);
+            Program.Profile.RunInProfile(() => _session?.MarkSessionCleanEnd());
             _closeLogged = true;
         }
 
         _reporter?.Dispose();
+        _pushReceiver?.Dispose();
         _audio.Dispose();
     }
 

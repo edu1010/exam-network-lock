@@ -9,6 +9,10 @@ public sealed class ConfigPayload
 {
     public int Version { get; init; } = 2;
 
+    // Default (base) config: loaded on every client start until an exam config takes over, see
+    // DefaultConfigStore. Null (omitted from JSON) for exam configs, so older signatures stay valid.
+    public bool? IsDefaultConfig { get; init; }
+
     // Restore Wi-Fi password: re-enables radios. Existing fields.
     public string SaltBase64 { get; init; } = "";
     public int Iterations { get; init; }
@@ -17,6 +21,9 @@ public sealed class ConfigPayload
     // Close program password: silences the shield and allows closing.
     public string AdminSaltBase64 { get; init; } = "";
     public string AdminPasswordHashBase64 { get; init; } = "";
+
+    // Optional for compatibility with signed configurations generated before config push v2.
+    public ConfigPushIdentity? PushIdentity { get; init; }
 
     public string LogSecretBase64 { get; init; } = "";
 
@@ -127,7 +134,14 @@ public static class ConfigDefaults
         "chatgpt.com",
         "oaistatic.com",
         "gemini.google.com",
+        "gemini.google",
         "bard.google.com",
+        "aistudio.google.com",
+        "makersuite.google.com",
+        "alkalimakersuite-pa.clients6.google.com",
+        "notebooklm.google.com",
+        "notebooklm.google",
+        "labs.google",
         "generativelanguage.googleapis.com",
         "copilot.microsoft.com",
         "perplexity.ai",
@@ -150,6 +164,7 @@ public static class ConfigDefaults
         "api.cohere.ai",
         "api.groq.com",
         "api.perplexity.ai",
+        "cloudcode-pa.googleapis.com", // Gemini CLI / Gemini Code Assist
         "api.githubcopilot.com",
         "copilot-proxy.githubusercontent.com",
         "githubcopilot.com",
@@ -181,6 +196,7 @@ public static class LogEvents
     public const string AiDnsDetected = "AI_DNS_DETECTED";
     public const string AiUnattributedDetected = "AI_UNATTRIBUTED_DETECTED";
     public const string AiToolDetected = "AI_TOOL_DETECTED";
+    public const string AiUrlVisited = "AI_URL_VISITED";
     public const string VmDetected = "VM_DETECTED";
     public const string AiCleared = "AI_CLEARED";
 

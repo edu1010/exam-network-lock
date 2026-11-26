@@ -15,6 +15,7 @@ public sealed class AiConnectionEvidence
     public string? ProcessPath { get; init; }
     public string? CommandLine { get; init; }
     public bool IsStudentFacingProcess { get; init; }
+    public bool IsUdp { get; init; }
 
     public string DedupKey =>
         $"{RemoteAddress}:{RemotePort}:{ProcessId?.ToString() ?? "unknown"}:{ProcessName ?? "unknown"}";
@@ -28,6 +29,11 @@ public sealed class AiConnectionEvidence
             if (RemotePort > 0)
             {
                 sb.Append(':').Append(RemotePort);
+            }
+
+            if (IsUdp)
+            {
+                sb.Append(" (UDP)");
             }
 
             if (ProcessId is null)
@@ -113,8 +119,9 @@ internal static class AiProcessClassifier
         "cursor.exe", "windsurf.exe",
 
         // CLI/dev runtimes commonly used by AI agents and API clients.
-        "node.exe", "python.exe", "pythonw.exe", "dotnet.exe", "java.exe",
-        "powershell.exe", "pwsh.exe", "cmd.exe", "curl.exe", "wget.exe",
+        "node.exe", "nodejs.exe", "python.exe", "python3.exe", "pythonw.exe", "dotnet.exe", "java.exe",
+        "powershell.exe", "pwsh.exe", "cmd.exe", "bash.exe", "sh.exe", "zsh.exe", "fish.exe",
+        "curl.exe", "wget.exe", "deno.exe", "bun.exe",
 
         // Dedicated AI tools.
         "codex.exe", "codex-cli.exe", "claude.exe", "claude-code.exe",

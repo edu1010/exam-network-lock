@@ -15,17 +15,23 @@ public sealed class MonitorReporter : IDisposable
     private const int MaxEntries = 300;
 
     private readonly MonitorBroadcaster _broadcaster;
-    private readonly string _user = Environment.UserName;
+    private readonly string _user = Program.Profile.UserName;
     private readonly string _machine = Environment.MachineName;
     private readonly string _logPath;
+    private readonly string _sessionId;
+    private readonly string _configMode;
+    private readonly object _tickLock = new();
+    private bool _disposed;
 
     private volatile string _state = "Idle";
     private volatile string _statusText = "";
     private System.Timers.Timer? _timer;
 
-    public MonitorReporter(string logPath, IEnumerable<string>? monitorTargets = null)
+    public MonitorReporter(string logPath, string sessionId, bool isDefaultConfig, IEnumerable<string> monitorTargets)
     {
         _logPath = logPath;
+        _sessionId = sessionId;
+        _configMode = isDefaultConfig ? ConfigPushTargets.Default : ConfigPushTargets.Exam;
         _broadcaster = new MonitorBroadcaster(monitorTargets);
     }
 
@@ -45,7 +51,18 @@ public sealed class MonitorReporter : IDisposable
 
     private void Tick()
     {
-        var entries = ReadLog();
+        lock (_tickLock)
+        {
+            if (!_disposed)
+            {
+                SendReport();
+            }
+        }
+    }
+
+    private void SendReport()
+    {
+        var entries = Program.Profile.RunInProfile(ReadLog);
 
         _broadcaster.Send(new StatusMessage
         {
@@ -54,7 +71,9 @@ public sealed class MonitorReporter : IDisposable
             State = _state,
             StatusText = _statusText,
             LogCount = entries.Count,
-            Timestamp = DateTime.Now.ToString("O")
+            Timestamp = DateTime.Now.ToString("O"),
+            ConfigMode = _configMode,
+            SessionId = _sessionId
         });
 
         for (var i = 0; i < entries.Count; i += MonitorProtocol.MaxEntriesPerChunk)
@@ -64,6 +83,7 @@ public sealed class MonitorReporter : IDisposable
             {
                 User = _user,
                 Machine = _machine,
+                SessionId = _sessionId,
                 Entries = chunk.ToArray()
             });
         }
@@ -74,7 +94,9 @@ public sealed class MonitorReporter : IDisposable
         var entries = new List<LogEntry>();
         try
         {
-            foreach (var line in File.ReadLines(_logPath, Encoding.UTF8))
+            using var file = new FileStream(_logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(file, Encoding.UTF8);
+            while (reader.ReadLine() is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line))
                 {
@@ -104,6 +126,10 @@ public sealed class MonitorReporter : IDisposable
     public void Dispose()
     {
         _timer?.Dispose();
-        _broadcaster.Dispose();
+        lock (_tickLock)
+        {
+            _disposed = true;
+            _broadcaster.Dispose();
+        }
     }
 }
